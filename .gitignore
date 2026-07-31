@@ -1,0 +1,9 @@
+.DS_Store
+*.class
+build/
+target/
+.idea/
+*.iml
+spruce.db
+spruce.db.*
+graphify-out/
