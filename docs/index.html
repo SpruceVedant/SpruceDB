@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="SpruceDB is an embedded, append-only key-value database for Java with atomic batches, snapshots, checksums, recovery, and compaction.">
+  <meta name="theme-color" content="#eef5e9">
+  <title>SpruceDB | A database that remembers</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%8C%B2%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <a class="wordmark" href="#top" aria-label="SpruceDB home">
+      <span class="wordmark-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span>SpruceDB</span>
+    </a>
+    <nav aria-label="Primary navigation">
+      <a href="#principles">Principles</a>
+      <a href="#architecture">Architecture</a>
+      <a href="#quickstart">Quickstart</a>
+    </nav>
+    <a class="nav-cta" href="details.html">Read docs</a>
+  </header>
+
+  <main id="main">
+    <section class="hero" id="top">
+      <div class="hero-copy reveal">
+        <p class="eyebrow">Embedded storage for Java</p>
+        <h1>Data that <em>remembers.</em></h1>
+        <p class="hero-deck">Persistent, inspectable storage for Java systems that need history, recovery, and a clear path back.</p>
+        <div class="hero-actions">
+          <a class="button button-primary" href="#quickstart">Start with one JAR</a>
+          <a class="text-link" href="#architecture">See the storage path <span aria-hidden="true">→</span></a>
+        </div>
+      </div>
+
+      <figure class="hero-art reveal" aria-labelledby="hero-art-caption">
+        <img src="assets/spruce-data-canopy.jpg" width="1536" height="1024" alt="An abstract spruce tree assembled from layered pastel data records">
+        <figcaption id="hero-art-caption">Every layer stays visible until you decide to compact it.</figcaption>
+      </figure>
+
+      <div class="release-note reveal" aria-label="Release summary">
+        <span class="release-label"><i aria-hidden="true"></i>0.1.0 developer preview</span>
+        <strong><small>Runtime</small>Java 17+</strong>
+        <strong><small>Footprint</small>Zero dependencies</strong>
+        <strong><small>License</small>Apache 2.0</strong>
+        <strong><small>On disk</small>Binary format v4</strong>
+      </div>
+    </section>
+
+    <section class="principles section" id="principles">
+      <div class="principles-head">
+        <div class="section-intro reveal">
+          <p class="eyebrow">The storage contract</p>
+          <h2>Nothing disappears by accident.</h2>
+          <p>A small set of hard rules keeps the engine understandable when writes repeat, processes restart, or a batch stops halfway through.</p>
+        </div>
+
+        <div class="contract-sequence reveal" role="img" aria-label="A PUT enters the append log and becomes the latest indexed value">
+          <div>
+            <span>01 · request</span>
+            <code>PUT(name, SpruceDB)</code>
+          </div>
+          <i aria-hidden="true"></i>
+          <div>
+            <span>02 · durable log</span>
+            <code>frame 0003 appended</code>
+          </div>
+          <i aria-hidden="true"></i>
+          <div>
+            <span>03 · current view</span>
+            <code>name → SpruceDB</code>
+          </div>
+        </div>
+      </div>
+
+      <div class="log-composition">
+        <div class="log-window reveal" aria-label="Example append-only record log">
+          <div class="log-toolbar">
+            <span>spruce.db</span>
+            <span>append only</span>
+          </div>
+          <ol class="log-records">
+            <li><span>0001</span><b>PUT</b><code>name</code><mark>Vedant</mark></li>
+            <li><span>0002</span><b>PUT</b><code>language</code><mark>Java</mark></li>
+            <li class="is-shadowed"><span>0003</span><b>PUT</b><code>name</code><mark>SpruceDB</mark></li>
+            <li class="is-latest"><span>0004</span><b>DELETE</b><code>language</code><mark>tombstone</mark></li>
+          </ol>
+          <div class="log-cursor" aria-hidden="true"></div>
+        </div>
+
+        <div class="principle-list">
+          <article class="principle reveal">
+            <span>01</span>
+            <div><h3>Append, never overwrite</h3><p>PUT and DELETE add new frames. Older bytes remain intact until explicit compaction.</p></div>
+          </article>
+          <article class="principle reveal">
+            <span>02</span>
+            <div><h3>Publish complete work</h3><p>Atomic batches become visible only after a valid commit frame reaches the log.</p></div>
+          </article>
+          <article class="principle reveal">
+            <span>03</span>
+            <div><h3>Recover with evidence</h3><p>CRC32C checksums, high-water metadata, and strict frame validation make failure visible.</p></div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="architecture section" id="architecture">
+      <div class="architecture-copy reveal">
+        <h2>One durable log. A precise view of now.</h2>
+        <p>Writes move forward through the file. Reads jump through the in-memory version index. Snapshots pin the exact sequence they need.</p>
+      </div>
+
+      <div class="architecture-map reveal" role="img" aria-label="SpruceDB architecture from Java API through append log, version index, snapshots, and compaction">
+        <div class="arch-node arch-api"><small>Application</small><strong>Java API</strong><span>put · get · batch</span></div>
+        <div class="arch-path path-one" aria-hidden="true"></div>
+        <div class="arch-node arch-log"><small>Durable state</small><strong>Append log</strong><span>checksummed frames</span></div>
+        <div class="arch-path path-two" aria-hidden="true"></div>
+        <div class="arch-node arch-index"><small>Fast reads</small><strong>Version index</strong><span>key → sequence → offset</span></div>
+        <div class="arch-path path-three" aria-hidden="true"></div>
+        <div class="arch-node arch-snapshot"><small>Stable views</small><strong>Snapshots</strong><span>sequence pinned</span></div>
+        <div class="arch-node arch-compact"><small>Maintenance</small><strong>Compaction</strong><span>validate, then replace</span></div>
+        <div class="arch-orbit orbit-one" aria-hidden="true"></div>
+        <div class="arch-orbit orbit-two" aria-hidden="true"></div>
+      </div>
+    </section>
+
+    <section class="capabilities section" aria-labelledby="capabilities-title">
+      <div class="capabilities-heading reveal">
+        <h2 id="capabilities-title">Small enough to inspect.<br>Serious enough to trust.</h2>
+      </div>
+
+      <div class="capability-grid">
+        <article class="capability capability-wide reveal">
+          <div>
+            <p class="capability-kicker">Binary format v4</p>
+            <h3>Corruption has an address.</h3>
+            <p>Every frame carries CRC32C protection. Validation errors report the exact byte offset that failed.</p>
+          </div>
+          <div class="byte-field" aria-hidden="true">
+            <span>53 50 52 55 43 45 30 31</span>
+            <span>00 00 00 04</span>
+            <span class="byte-accent">8A 31 C4 0F</span>
+          </div>
+        </article>
+
+        <article class="capability capability-snapshot reveal">
+          <p class="capability-kicker">Read snapshots</p>
+          <h3>Hold a stable moment while writes continue.</h3>
+          <div class="rings" aria-hidden="true"><i></i><i></i><i></i><b>42</b></div>
+        </article>
+
+        <article class="capability capability-lock reveal">
+          <p class="capability-kicker">Lifetime ownership</p>
+          <h3>One file. One writer.</h3>
+          <p>A sibling lock file protects the database across JVMs and releases cleanly on close.</p>
+        </article>
+
+        <article class="capability capability-compact reveal">
+          <div class="compact-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+          <div>
+            <p class="capability-kicker">Safe compaction</p>
+            <h3>Rewrite less. Validate first.</h3>
+            <p>Required snapshot versions survive. The replacement is scanned before it becomes active.</p>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section class="quickstart section" id="quickstart">
+      <div class="quickstart-copy reveal">
+        <p class="eyebrow">From clone to first write</p>
+        <h2>Bring your own JVM.<br>Nothing else.</h2>
+        <p>Build with Maven, open one file, and keep the database scoped with try-with-resources.</p>
+        <ol class="steps">
+          <li><span>1</span><div><strong>Verify</strong><code>mvn verify</code></div></li>
+          <li><span>2</span><div><strong>Package</strong><code>target/sprucedb-0.1.0.jar</code></div></li>
+          <li><span>3</span><div><strong>Run</strong><code>java -jar … put name Vedant</code></div></li>
+        </ol>
+      </div>
+
+      <div class="code-panel reveal">
+        <div class="code-panel-head">
+          <span>Example.java</span>
+          <button class="copy-button" type="button" data-copy-target="java-example" aria-live="polite">Copy code</button>
+        </div>
+        <pre id="java-example"><code><span class="kw">import</span> io.sprucedb.DatabaseConfig;
+<span class="kw">import</span> io.sprucedb.SpruceDatabase;
+<span class="kw">import</span> java.nio.file.Path;
+
+<span class="type">var</span> config = DatabaseConfig.builder()
+    .path(Path.of(<span class="str">"data/spruce.db"</span>))
+    .build();
+
+<span class="kw">try</span> (<span class="type">var</span> db = SpruceDatabase.open(config)) {
+    db.putUtf8(<span class="str">"name"</span>, <span class="str">"SpruceDB"</span>);
+    <span class="type">var</span> name = db.getUtf8(<span class="str">"name"</span>);
+}</code></pre>
+      </div>
+    </section>
+
+    <section class="future section">
+      <div class="future-statement reveal">
+        <h2>Storage should explain itself.</h2>
+        <p>SpruceDB is growing toward actor-aware history, evidence-backed changes, safe undo, and simulation branches for AI agent actions.</p>
+      </div>
+      <div class="future-track reveal" aria-label="SpruceDB development direction">
+        <div class="future-now"><span>Available now</span><strong>Persistent core</strong><p>Checksums, batches, snapshots, recovery, locking, compaction.</p></div>
+        <div class="future-next"><span>Next in storage</span><strong>WAL to SSTables</strong><p>Memtables, immutable flushes, manifests, direct table reads.</p></div>
+        <div class="future-later"><span>Long-term vision</span><strong>Agent-safe history</strong><p>Actors, evidence, explain, undo, approval, simulation.</p></div>
+      </div>
+    </section>
+
+    <section class="closing section reveal">
+      <div>
+        <h2>Inspect the engine.<br>Test the failure path.<br>Grow it carefully.</h2>
+      </div>
+      <div class="closing-command">
+        <span>Start here</span>
+        <code>mvn clean verify</code>
+        <p>Apache 2.0 licensed · Java 17+</p>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <a class="wordmark" href="#top"><span class="wordmark-mark" aria-hidden="true"><i></i><i></i><i></i></span><span>SpruceDB</span></a>
+    <p>Persistent Java storage, built in the open.</p>
+    <p>Apache License 2.0</p>
+  </footer>
+</body>
+</html>

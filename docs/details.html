@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Detailed SpruceDB documentation for installation, Java APIs, atomic batches, snapshots, durability, recovery, compaction, and the binary storage format.">
+  <meta name="theme-color" content="#eef5e9">
+  <title>SpruceDB Documentation</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%8C%B2%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="docs.css">
+  <script src="docs.js" defer></script>
+</head>
+<body class="docs-page">
+  <a class="skip-link" href="#docs-main">Skip to documentation</a>
+
+  <header class="site-header docs-header">
+    <a class="wordmark" href="index.html" aria-label="SpruceDB home">
+      <span class="wordmark-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span>SpruceDB</span>
+    </a>
+    <nav aria-label="Documentation navigation">
+      <a href="#start">Start</a>
+      <a href="#api">Java API</a>
+      <a href="#storage">Storage</a>
+      <a href="#operations">Operations</a>
+    </nav>
+    <a class="nav-cta" href="index.html">Back to overview</a>
+  </header>
+
+  <main id="docs-main">
+    <section class="docs-hero" id="top">
+      <div>
+        <p class="docs-kicker">SpruceDB documentation</p>
+        <h1>Build with SpruceDB.</h1>
+        <p>Build, operate, and reason about the embedded append-only database from one documented contract.</p>
+      </div>
+      <dl class="docs-release" aria-label="Documentation release details">
+        <div><dt>Release</dt><dd>0.1.0 preview</dd></div>
+        <div><dt>Java</dt><dd>17 or newer</dd></div>
+        <div><dt>Format</dt><dd>Binary v4</dd></div>
+        <div><dt>Runtime</dt><dd>No dependencies</dd></div>
+      </dl>
+    </section>
+
+    <div class="docs-layout">
+      <aside class="docs-sidebar">
+        <p>On this page</p>
+        <nav class="docs-toc" aria-label="Table of contents">
+          <a href="#start">Get started</a>
+          <a href="#api">Core Java API</a>
+          <a href="#batches">Atomic batches</a>
+          <a href="#snapshots">Read snapshots</a>
+          <a href="#durability">Durability and recovery</a>
+          <a href="#storage">Storage format</a>
+          <a href="#operations">Operations</a>
+          <a href="#cli">Command line</a>
+          <a href="#limits">Limits and ownership</a>
+        </nav>
+        <div class="sidebar-state">
+          <span>Current status</span>
+          <strong>Developer preview</strong>
+          <p>API and file-format compatibility are not yet guaranteed.</p>
+        </div>
+      </aside>
+
+      <article class="docs-content">
+        <section class="doc-section" id="start">
+          <header>
+            <span>Start here</span>
+            <h2>Install and open a database</h2>
+            <p>SpruceDB is an embedded Java library. One process owns one database path and stores all durable state in that file.</p>
+          </header>
+
+          <div class="notice notice-caution">
+            <strong>Developer preview</strong>
+            <p>The Maven coordinates are currently local. Run <code>mvn install</code> before adding the dependency to another local project.</p>
+          </div>
+
+          <h3>Build and install locally</h3>
+          <div class="code-block">
+            <div class="code-head"><span>Terminal</span><button type="button" data-copy="build-code">Copy</button></div>
+            <pre id="build-code"><code>mvn clean install</code></pre>
+          </div>
+
+          <h3>Add the dependency</h3>
+          <div class="code-block">
+            <div class="code-head"><span>pom.xml</span><button type="button" data-copy="dependency-code">Copy</button></div>
+            <pre id="dependency-code"><code>&lt;dependency&gt;
+    &lt;groupId&gt;io.sprucedb&lt;/groupId&gt;
+    &lt;artifactId&gt;sprucedb&lt;/artifactId&gt;
+    &lt;version&gt;0.1.0&lt;/version&gt;
+&lt;/dependency&gt;</code></pre>
+          </div>
+
+          <h3>Open safely</h3>
+          <p>Use try-with-resources so the file channel, active snapshots, and ownership lock are always released.</p>
+          <div class="code-block">
+            <div class="code-head"><span>OpenDatabase.java</span><button type="button" data-copy="open-code">Copy</button></div>
+            <pre id="open-code"><code>import io.sprucedb.DatabaseConfig;
+import io.sprucedb.SpruceDatabase;
+import java.nio.file.Path;
+
+var config = DatabaseConfig.builder()
+        .path(Path.of("data", "spruce.db"))
+        .build();
+
+try (var database = SpruceDatabase.open(config)) {
+    database.putUtf8("name", "SpruceDB");
+    String name = database.getUtf8("name").orElse("missing");
+}</code></pre>
+          </div>
+        </section>
+
+        <section class="doc-section" id="api">
+          <header>
+            <span>Java API</span>
+            <h2>Read and write values</h2>
+            <p>Keys are non-empty UTF-8 strings. Values can be arbitrary bytes or strictly decoded UTF-8 text.</p>
+          </header>
+
+          <div class="api-grid">
+            <article><code>put(key, bytes)</code><p>Appends a binary value and returns its increasing record ID.</p></article>
+            <article><code>get(key)</code><p>Returns the latest binary value, or empty after a delete.</p></article>
+            <article><code>putUtf8(key, value)</code><p>Encodes text as UTF-8 before appending the record.</p></article>
+            <article><code>getUtf8(key)</code><p>Strictly decodes UTF-8 and rejects malformed stored text.</p></article>
+            <article><code>delete(key)</code><p>Appends a tombstone and returns its increasing record ID.</p></article>
+            <article><code>info()</code><p>Returns storage, high-water, durability, and snapshot metadata.</p></article>
+          </div>
+
+          <div class="notice">
+            <strong>Latest value wins</strong>
+            <p>Duplicate keys are expected. Reads select the newest committed version. Old bytes remain until compaction.</p>
+          </div>
+        </section>
+
+        <section class="doc-section" id="batches">
+          <header>
+            <span>Atomic writes</span>
+            <h2>Commit related changes together</h2>
+            <p>A write batch becomes visible only after its matching commit frame is complete and valid.</p>
+          </header>
+
+          <div class="code-block">
+            <div class="code-head"><span>AtomicBatch.java</span><button type="button" data-copy="batch-code">Copy</button></div>
+            <pre id="batch-code"><code>var batch = database.createWriteBatch()
+        .put("language", "Java".getBytes(StandardCharsets.UTF_8))
+        .delete("temporary-key");
+
+BatchCommitResult result = database.commit(batch);
+long batchId = result.batchId();</code></pre>
+          </div>
+
+          <div class="behavior-strip" aria-label="Atomic batch publication sequence">
+            <div><span>Begin</span><strong>BATCH_BEGIN</strong></div>
+            <div><span>Mutate</span><strong>PUT / DELETE</strong></div>
+            <div><span>Publish</span><strong>BATCH_COMMIT</strong></div>
+          </div>
+
+          <p>A batch is mutable until commit begins. It cannot be reused after commit starts, and it must belong to the database instance that created it.</p>
+        </section>
+
+        <section class="doc-section" id="snapshots">
+          <header>
+            <span>Stable reads</span>
+            <h2>Pin a committed sequence</h2>
+            <p>A snapshot keeps reading the state visible at creation time while later writes continue normally.</p>
+          </header>
+
+          <div class="code-block">
+            <div class="code-head"><span>SnapshotRead.java</span><button type="button" data-copy="snapshot-code">Copy</button></div>
+            <pre id="snapshot-code"><code>try (var snapshot = database.createSnapshot()) {
+    long sequence = snapshot.commitSequence();
+
+    database.putUtf8("name", "new value");
+
+    byte[] stable = snapshot.get("name").orElseThrow();
+}</code></pre>
+          </div>
+
+          <div class="notice">
+            <strong>Close snapshots promptly</strong>
+            <p>Compaction preserves versions needed by the oldest active snapshot. Long-lived snapshots retain more historical data.</p>
+          </div>
+        </section>
+
+        <section class="doc-section" id="durability">
+          <header>
+            <span>Failure behavior</span>
+            <h2>Choose the write guarantee</h2>
+            <p>Durability is configured once when the database opens. SYNC is the default.</p>
+          </header>
+
+          <div class="mode-comparison">
+            <article>
+              <span>Default</span>
+              <h3>SYNC</h3>
+              <p>Forces completed writes to stable storage before returning to the caller.</p>
+            </article>
+            <article>
+              <span>Lower latency</span>
+              <h3>OS_BUFFERED</h3>
+              <p>Returns after writing to operating-system buffers and relies on later flushing.</p>
+            </article>
+          </div>
+
+          <div class="code-block">
+            <div class="code-head"><span>Durability.java</span><button type="button" data-copy="durability-code">Copy</button></div>
+            <pre id="durability-code"><code>var config = DatabaseConfig.builder()
+        .path(Path.of("spruce.db"))
+        .durabilityMode(DurabilityMode.SYNC)
+        .build();</code></pre>
+          </div>
+
+          <h3>Recovery rules</h3>
+          <div class="recovery-list">
+            <article><strong>Incomplete trailing frame</strong><p>Ignored during startup. The invalid tail is removed before the next append.</p></article>
+            <article><strong>Incomplete batch</strong><p>Mutations remain invisible without a valid matching commit frame.</p></article>
+            <article><strong>Checksum or structural failure</strong><p>Opening fails with a corruption error that includes the frame byte offset.</p></article>
+            <article><strong>Uncertain append</strong><p>The current instance becomes unusable and must be closed and reopened.</p></article>
+          </div>
+        </section>
+
+        <section class="doc-section" id="storage">
+          <header>
+            <span>Binary format v4</span>
+            <h2>Understand the bytes on disk</h2>
+            <p>The file starts with one fixed header followed by length-prefixed, checksummed frames.</p>
+          </header>
+
+          <div class="format-map" aria-label="SpruceDB binary file layout">
+            <div class="format-header"><span>16 bytes</span><strong>SPRUCE01 / version / flags</strong></div>
+            <div class="format-frame"><span>4 bytes</span><strong>Payload length</strong></div>
+            <div class="format-frame"><span>37 bytes</span><strong>Operation and metadata</strong></div>
+            <div class="format-frame"><span>Variable</span><strong>Key and value</strong></div>
+            <div class="format-check"><span>4 bytes</span><strong>CRC32C</strong></div>
+          </div>
+
+          <div class="field-groups">
+            <article>
+              <h3>File header</h3>
+              <dl>
+                <div><dt>Magic</dt><dd><code>SPRUCE01</code></dd></div>
+                <div><dt>Version</dt><dd>32-bit integer, currently 4</dd></div>
+                <div><dt>Flags</dt><dd>32-bit integer, currently 0</dd></div>
+              </dl>
+            </article>
+            <article>
+              <h3>Frame metadata</h3>
+              <dl>
+                <div><dt>Identity</dt><dd>Operation code and record ID</dd></div>
+                <div><dt>Atomicity</dt><dd>Batch ID and operation count</dd></div>
+                <div><dt>Visibility</dt><dd>Commit sequence</dd></div>
+                <div><dt>Payload</dt><dd>Key length, value length, bytes</dd></div>
+              </dl>
+            </article>
+          </div>
+
+          <p>Every record receives an increasing ID. Commits receive increasing sequences, and atomic batches receive increasing batch IDs. High-water records preserve allocated identifiers through recovery and compaction.</p>
+        </section>
+
+        <section class="doc-section" id="operations">
+          <header>
+            <span>Maintenance</span>
+            <h2>Compact without breaking readers</h2>
+            <p>Compaction rewrites the file with current versions plus any historical versions required by active snapshots.</p>
+          </header>
+
+          <div class="code-block">
+            <div class="code-head"><span>Compact.java</span><button type="button" data-copy="compact-code">Copy</button></div>
+            <pre id="compact-code"><code>CompactionResult result = database.compact();
+
+System.out.println(result.recordsBefore());
+System.out.println(result.recordsAfter());
+System.out.println(result.bytesBefore());
+System.out.println(result.bytesAfter());</code></pre>
+          </div>
+
+          <div class="notice notice-caution">
+            <strong>Do not manipulate sidecar files</strong>
+            <p>SpruceDB manages lock, migration, backup, and compaction files beside the database. Treat the directory as owned storage while the database is open.</p>
+          </div>
+        </section>
+
+        <section class="doc-section" id="cli">
+          <header>
+            <span>Command line</span>
+            <h2>Inspect and modify a local file</h2>
+            <p>The runnable JAR defaults to <code>spruce.db</code> in the current directory.</p>
+          </header>
+
+          <div class="code-block">
+            <div class="code-head"><span>Terminal</span><button type="button" data-copy="cli-code">Copy</button></div>
+            <pre id="cli-code"><code>java -jar target/sprucedb-0.1.0.jar put name Vedant
+java -jar target/sprucedb-0.1.0.jar get name
+java -jar target/sprucedb-0.1.0.jar delete name
+java -jar target/sprucedb-0.1.0.jar compact
+java -jar target/sprucedb-0.1.0.jar info
+java -jar target/sprucedb-0.1.0.jar verify</code></pre>
+          </div>
+
+          <p>Select another path by placing <code>--database &lt;path&gt;</code> before the command.</p>
+
+          <h3>Offline integrity and recovery</h3>
+          <div class="code-block">
+            <div class="code-head"><span>Terminal</span><button type="button" data-copy="maintenance-code">Copy</button></div>
+            <pre id="maintenance-code"><code>java -jar target/sprucedb-0.1.0.jar --database data/spruce.db verify
+java -jar target/sprucedb-0.1.0.jar --database data/spruce.db repair --truncate-tail
+java -jar target/sprucedb-0.1.0.jar --database data/spruce.db backup backups/spruce.db
+java -jar target/sprucedb-0.1.0.jar --database data/spruce.db restore backups/spruce.db</code></pre>
+          </div>
+
+          <div class="notice notice-caution">
+            <strong>Close the database first</strong>
+            <p>Maintenance uses the exclusive ownership lock. Repair preserves the original file and refuses internal checksum corruption.</p>
+          </div>
+        </section>
+
+        <section class="doc-section" id="limits">
+          <header>
+            <span>Operational contract</span>
+            <h2>Know the current boundaries</h2>
+            <p>The preview favors explicit limits and single-owner safety while the storage architecture evolves.</p>
+          </header>
+
+          <div class="limits-grid">
+            <article><span>Key size</span><strong>1 MiB maximum</strong></article>
+            <article><span>Value size</span><strong>64 MiB maximum</strong></article>
+            <article><span>Batch operations</span><strong>10,000 default</strong></article>
+            <article><span>Encoded batch</span><strong>128 MiB default</strong></article>
+          </div>
+
+          <h3>Ownership and concurrency</h3>
+          <p><code>SpruceDatabase</code> serializes its public operations and is thread-safe. Only one open database instance may own a path across JVMs. A sibling lock file enforces that lifetime ownership.</p>
+
+          <h3>Preview limitations</h3>
+          <ul class="boundary-list">
+            <li>No public Maven repository release yet</li>
+            <li>No stable file-format compatibility guarantee yet</li>
+            <li>No multi-process readers while another process owns the database</li>
+            <li>No WAL, memtable, or SSTable architecture yet</li>
+            <li>No actor metadata, explain, or undo API yet</li>
+          </ul>
+        </section>
+
+        <section class="docs-next">
+          <span>Need a clean starting point?</span>
+          <h2>Build the project, run the tests, then open one file.</h2>
+          <div>
+            <code>mvn clean verify</code>
+            <a href="index.html">Return to overview <span aria-hidden="true">→</span></a>
+          </div>
+        </section>
+      </article>
+    </div>
+  </main>
+
+  <footer>
+    <a class="wordmark" href="index.html" aria-label="SpruceDB home">
+      <span class="wordmark-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span>SpruceDB</span>
+    </a>
+    <p>Detailed documentation for the 0.1.0 developer preview.</p>
+    <p>Apache License 2.0</p>
+  </footer>
+</body>
+</html>

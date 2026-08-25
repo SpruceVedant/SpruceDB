@@ -43,6 +43,37 @@ final class SpruceDbCliTest {
         assertTrue(invocation.error().contains("requires a path followed by a command"));
     }
 
+    @Test
+    void verifiesBacksUpRepairsAndRestores() throws Exception {
+        Path directory = Files.createTempDirectory("sprucedb-cli-maintenance-");
+        Path databasePath = directory.resolve("spruce.db");
+        Path backupPath = directory.resolve("spruce.backup");
+        assertEquals(0, invoke("--database", databasePath.toString(), "put", "name", "Vedant").exitCode());
+
+        Invocation verify = invoke("--database", databasePath.toString(), "verify");
+        assertEquals(0, verify.exitCode());
+        assertTrue(verify.output().contains("Verification completed: CLEAN"));
+
+        Invocation backup = invoke(
+                "--database", databasePath.toString(), "backup", backupPath.toString());
+        assertEquals(0, backup.exitCode());
+        assertTrue(backup.output().contains("Backup completed and verified."));
+
+        Files.write(databasePath, new byte[] {0, 0}, java.nio.file.StandardOpenOption.APPEND);
+        Invocation repair = invoke(
+                "--database", databasePath.toString(), "repair", "--truncate-tail");
+        assertEquals(0, repair.exitCode());
+        assertTrue(repair.output().contains("Bytes removed: 2"));
+
+        assertEquals(0, invoke("--database", databasePath.toString(), "put", "name", "changed").exitCode());
+        Invocation restore = invoke(
+                "--database", databasePath.toString(), "restore", backupPath.toString());
+        assertEquals(0, restore.exitCode());
+        assertTrue(restore.output().contains("Restore completed and verified."));
+        assertEquals("Vedant" + System.lineSeparator(),
+                invoke("--database", databasePath.toString(), "get", "name").output());
+    }
+
     private static Invocation invoke(String... arguments) {
         ByteArrayOutputStream outputBytes = new ByteArrayOutputStream();
         ByteArrayOutputStream errorBytes = new ByteArrayOutputStream();

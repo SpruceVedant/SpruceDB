@@ -415,6 +415,146 @@ final class StorageEngine implements AutoCloseable {
         return databaseFile;
     }
 
+    @SuppressWarnings("try")
+    static VerificationResult verifyDatabase(Path configuredPath) throws IOException {
+        Path file = normalizeDatabasePath(Objects.requireNonNull(configuredPath, "databasePath"));
+        try (Ownership ownership = acquireOwnership(file)) {
+            return verifyLockedDatabase(file);
+        }
+    }
+
+    @SuppressWarnings("try")
+    static TailRepairResult repairIncompleteTail(Path configuredPath) throws IOException {
+        Path file = normalizeDatabasePath(Objects.requireNonNull(configuredPath, "databasePath"));
+        try (Ownership ownership = acquireOwnership(file)) {
+            VerificationResult before = verifyLockedDatabase(file);
+            if (before.clean()) {
+                return new TailRepairResult(
+                        file, Optional.empty(), before.fileSize(), before.fileSize(), before);
+            }
+            if (!before.incompleteTail()) {
+                throw new IOException("Database is not repairable by truncating an incomplete tail");
+            }
+
+            Path backup = file.resolveSibling(file.getFileName() + ".tail-repair.bak");
+            if (Files.exists(backup)) {
+                throw new IOException("Tail-repair backup already exists; refusing to overwrite it: " + backup);
+            }
+            Files.copy(file, backup, StandardCopyOption.COPY_ATTRIBUTES);
+            forceFile(backup);
+
+            try (FileChannel channel = FileChannel.open(file, StandardOpenOption.WRITE)) {
+                channel.truncate(before.validBytes());
+                channel.force(true);
+            } catch (IOException exception) {
+                exception.addSuppressed(new IOException("Original database is preserved at " + backup));
+                throw exception;
+            }
+
+            VerificationResult after = verifyLockedDatabase(file);
+            if (!after.clean()) {
+                throw new IOException("Tail repair did not produce a clean database; original is at " + backup);
+            }
+            return new TailRepairResult(
+                    file, Optional.of(backup), before.fileSize(), after.fileSize(), after);
+        }
+    }
+
+    @SuppressWarnings("try")
+    static BackupResult backupDatabase(Path configuredSource, Path configuredBackup) throws IOException {
+        Path source = normalizeDatabasePath(Objects.requireNonNull(configuredSource, "databasePath"));
+        Path backup = normalizeDatabasePath(Objects.requireNonNull(configuredBackup, "backupPath"));
+        requireDifferentPaths(source, backup);
+        if (Files.exists(backup)) {
+            throw new IOException("Backup destination already exists; refusing to overwrite it: " + backup);
+        }
+
+        try (Ownership ownership = acquireOwnership(source)) {
+            VerificationResult sourceVerification = verifyLockedDatabase(source);
+            if (!sourceVerification.clean()) {
+                throw new IOException("Refusing to back up a database with an incomplete tail; repair it first");
+            }
+            try {
+                Files.copy(source, backup, StandardCopyOption.COPY_ATTRIBUTES);
+                forceFile(backup);
+                VerificationResult backupVerification = verifyFile(backup);
+                if (!backupVerification.clean()) {
+                    throw new IOException("Backup validation found an incomplete tail");
+                }
+                return new BackupResult(source, backup, Files.size(backup), backupVerification);
+            } catch (IOException exception) {
+                deleteTemporaryFile(backup, exception);
+                throw exception;
+            }
+        }
+    }
+
+    @SuppressWarnings("try")
+    static RestoreResult restoreDatabase(Path configuredTarget, Path configuredBackup) throws IOException {
+        Path target = normalizeDatabasePath(Objects.requireNonNull(configuredTarget, "databasePath"));
+        Path backup = normalizeDatabasePath(Objects.requireNonNull(configuredBackup, "backupPath"));
+        requireDifferentPaths(target, backup);
+
+        Path first = target.compareTo(backup) <= 0 ? target : backup;
+        Path second = first.equals(target) ? backup : target;
+        try (Ownership firstOwnership = acquireOwnership(first);
+                Ownership secondOwnership = acquireOwnership(second)) {
+            VerificationResult backupVerification = verifyFile(backup);
+            if (!backupVerification.clean()) {
+                throw new IOException("Refusing to restore a backup with an incomplete tail");
+            }
+
+            Path temporary = target.resolveSibling(target.getFileName() + ".restoring");
+            Path replaced = target.resolveSibling(target.getFileName() + ".restore-backup");
+            if (Files.exists(temporary)) {
+                throw new IOException("Restore temporary file already exists: " + temporary);
+            }
+            if (Files.exists(target) && Files.exists(replaced)) {
+                throw new IOException("Restore backup already exists; refusing to overwrite it: " + replaced);
+            }
+
+            Optional<Path> replacedPath = Optional.empty();
+            boolean replacementCompleted = false;
+            try {
+                Files.copy(backup, temporary, StandardCopyOption.COPY_ATTRIBUTES);
+                forceFile(temporary);
+                VerificationResult copied = verifyFile(temporary);
+                if (!copied.clean()) {
+                    throw new IOException("Copied restore source did not validate cleanly");
+                }
+                if (Files.exists(target)) {
+                    Files.copy(target, replaced, StandardCopyOption.COPY_ATTRIBUTES);
+                    forceFile(replaced);
+                    replacedPath = Optional.of(replaced);
+                }
+                moveReplacing(temporary, target);
+                replacementCompleted = true;
+                VerificationResult restored = verifyFile(target);
+                if (!restored.clean()) {
+                    throw new IOException("Restored database failed validation");
+                }
+                return new RestoreResult(backup, target, replacedPath, restored.fileSize(), restored);
+            } catch (IOException exception) {
+                deleteTemporaryFile(temporary, exception);
+                if (replacedPath.isPresent()) {
+                    try {
+                        Files.copy(replaced, target, StandardCopyOption.REPLACE_EXISTING);
+                        forceFile(target);
+                    } catch (IOException rollbackFailure) {
+                        exception.addSuppressed(rollbackFailure);
+                    }
+                } else if (replacementCompleted) {
+                    try {
+                        Files.deleteIfExists(target);
+                    } catch (IOException rollbackFailure) {
+                        exception.addSuppressed(rollbackFailure);
+                    }
+                }
+                throw exception;
+            }
+        }
+    }
+
     @Override
     public synchronized void close() throws IOException {
         if (closed) {
@@ -454,6 +594,50 @@ final class StorageEngine implements AutoCloseable {
         }
         Files.createDirectories(parent);
         return parent.toRealPath().resolve(fileName).normalize();
+    }
+
+    private static VerificationResult verifyLockedDatabase(Path file) throws IOException {
+        if (!Files.isRegularFile(file)) {
+            throw new IOException("Database path is not a regular file: " + file);
+        }
+        return verifyFile(file);
+    }
+
+    private static VerificationResult verifyFile(Path file) throws IOException {
+        Map<String, NavigableMap<Long, VersionPointer>> index = new HashMap<>();
+        ScanState state = scanDatabaseFile(file, index, null);
+        long activeKeys = 0;
+        for (NavigableMap<Long, VersionPointer> versions : index.values()) {
+            if (!versions.isEmpty() && isPut(versions.lastEntry().getValue().operation())) {
+                activeKeys++;
+            }
+        }
+        return new VerificationResult(
+                file,
+                BinaryFormat.formatName(),
+                "CRC32C",
+                Files.size(file),
+                state.lastValidOffset(),
+                state.frameCount(),
+                activeKeys,
+                state.highestRecordId(),
+                state.highestBatchId(),
+                state.highestCommitSequence(),
+                state.incompleteTail());
+    }
+
+    private static void requireDifferentPaths(Path first, Path second) throws IOException {
+        if (first.equals(second)) {
+            throw new IOException("Source and destination must be different files: " + first);
+        }
+    }
+
+    private static void moveReplacing(Path source, Path target) throws IOException {
+        try {
+            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException exception) {
+            Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
+        }
     }
 
     private static Ownership acquireOwnership(Path databaseFile) throws IOException {
@@ -926,6 +1110,7 @@ final class StorageEngine implements AutoCloseable {
         long highestRecordId = 0;
         long highestBatchId = 0;
         long highestCommitSequence = 0;
+        long frameCount = 0;
         long validBoundary = BinaryFormat.HEADER_SIZE;
         boolean incompleteTail = false;
         OperationType lastOperation = null;
@@ -950,6 +1135,7 @@ final class StorageEngine implements AutoCloseable {
                 }
 
                 Record record = frame.record();
+                frameCount++;
                 switch (record.operation()) {
                     case PUT, DELETE -> {
                         pendingBatch = null;
@@ -1081,7 +1267,12 @@ final class StorageEngine implements AutoCloseable {
             }
         }
         return new ScanState(
-                highestRecordId, highestBatchId, highestCommitSequence, validBoundary, incompleteTail);
+                highestRecordId,
+                highestBatchId,
+                highestCommitSequence,
+                validBoundary,
+                frameCount,
+                incompleteTail);
     }
 
     private static void applyVisibleOperation(
@@ -1519,6 +1710,7 @@ final class StorageEngine implements AutoCloseable {
             long highestBatchId,
             long highestCommitSequence,
             long lastValidOffset,
+            long frameCount,
             boolean incompleteTail) {
     }
 
@@ -1539,7 +1731,30 @@ final class StorageEngine implements AutoCloseable {
             List<Record> mutations) {
     }
 
-    private record Ownership(Path lockFile, FileChannel channel, FileLock lock) {
+    private record Ownership(Path lockFile, FileChannel channel, FileLock lock) implements AutoCloseable {
+        @Override
+        public void close() throws IOException {
+            IOException failure = null;
+            try {
+                if (lock.isValid()) {
+                    lock.release();
+                }
+            } catch (IOException exception) {
+                failure = exception;
+            }
+            try {
+                channel.close();
+            } catch (IOException exception) {
+                if (failure == null) {
+                    failure = exception;
+                } else {
+                    failure.addSuppressed(exception);
+                }
+            }
+            if (failure != null) {
+                throw failure;
+            }
+        }
     }
 
     private record EncodedBatchFrame(byte[] bytes, BatchOperation operation, Record record) {
